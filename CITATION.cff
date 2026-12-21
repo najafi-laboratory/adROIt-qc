@@ -1,0 +1,29 @@
+cff-version: 1.2.0
+message: "If you use adROIt-qc in your research, please cite it as below."
+type: software
+title: "adROIt-qc: an interactive, self-contained reviewer for ROI quality control in two-photon calcium imaging"
+version: 0.2.0
+license: BSD-3-Clause
+repository-code: "https://github.com/najafi-laboratory/adROIt-qc"
+url: "https://najafi-laboratory.github.io/adROIt-qc/"
+authors:
+  - family-names: Grubin
+    given-names: Davis
+    affiliation: "Georgia Institute of Technology"
+  - family-names: Rajeev
+    given-names: Advika
+    affiliation: "Georgia Institute of Technology"
+  - family-names: Aminnaji
+    given-names: Sana
+    affiliation: "Georgia Institute of Technology"
+  - family-names: Huang
+    given-names: Yicong
+    affiliation: "Georgia Institute of Technology"
+  - family-names: Najafi
+    given-names: Farzaneh
+    affiliation: "Georgia Institute of Technology"
+keywords:
+  - two-photon calcium imaging
+  - region of interest
+  - quality control
+  - Suite2p
