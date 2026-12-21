@@ -6,6 +6,8 @@ adROIt-qc builds interactive, self-contained ROI quality-control
 reviewers from two-photon calcium imaging sessions, whatever software produced
 the segmentation.
 
+[![The adROIt-qc reviewer: field of view with ROI outlines, summary by label, the selected ROI's dF/F with inferred spikes, stacked traces, and the filter, sort and label menus](docs/img/full-layout.png)](https://najafi-laboratory.github.io/adROIt-qc/)
+
 This repository is standalone. It carries its own copy of the generator in
 `adroit_qc/` (see `VENDOR.md` for where that code came from), so nothing here
 installs or imports a laboratory package, and it runs for anyone with the
@@ -160,3 +162,9 @@ adROIt-qc is open source. Issues, forks and pull requests are welcome; run
 `pytest tests` before opening a pull request. To support another pipeline's output,
 write a converter to the [documented input layout](https://najafi-laboratory.github.io/adROIt-qc/inputs/#the-documented-layout)
 (see `examples/caiman/` for one) rather than changing the generator.
+
+## License and citation
+
+adROIt-qc is released under the [BSD 3-Clause license](LICENSE). If you use it in your
+research, please cite it: [CITATION.cff](CITATION.cff) has the details, and GitHub's
+"Cite this repository" button gives them as APA or BibTeX.
