@@ -1064,7 +1064,7 @@ def _load_custom_metric_table(path: Path, n_rois: int, suite2p_indices: np.ndarr
     index_header = _roi_index_header(headers, path)
     roi_index_values = [row.get(index_header) for row in rows] if index_header else None
     payload = _empty_custom_metrics(n_rois)
-    payload["sources"].append(str(path))
+    payload["sources"].append(path.name)
     categorical = _categorical_column_pairs(headers, path)
     consumed = {code for code, _ in categorical.values()} | {label for _, label in categorical.values() if label}
     for name, (code_header, label_header) in categorical.items():
@@ -1089,7 +1089,7 @@ def _load_custom_metric_table(path: Path, n_rois: int, suite2p_indices: np.ndarr
             continue
         before = len(payload["definitions"])
         _add_custom_metric_column(
-            payload, name=name, values=[None if code is None else float(code) for code in codes], source=str(path),
+            payload, name=name, values=[None if code is None else float(code) for code in codes], source=path.name,
             n_rois=n_rois, suite2p_indices=suite2p_indices, roi_index_values=roi_index_values,
         )
         if len(payload["definitions"]) > before:
@@ -1108,7 +1108,7 @@ def _load_custom_metric_table(path: Path, n_rois: int, suite2p_indices: np.ndarr
             payload,
             name=header,
             values=numeric,
-            source=str(path),
+            source=path.name,
             n_rois=n_rois,
             suite2p_indices=suite2p_indices,
             roi_index_values=roi_index_values,
@@ -2193,7 +2193,7 @@ def _apply_filter_settings(payload: dict[str, Any], settings: dict[str, Any]) ->
     payload["initialMorphologyFilter"] = settings["filter"]
     if settings.get("sort") is not None:
         payload["initialSort"] = settings["sort"]
-    payload["filterSettingsSource"] = settings.get("source")
+    payload["filterSettingsSource"] = _source_name(settings.get("source"))
 
 
 def _convert_trace_storage(html_path: Path, payload: dict[str, Any], trace_storage: str, embed_limit_mb: float | None) -> None:
