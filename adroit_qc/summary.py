@@ -713,6 +713,8 @@ def _all_rois_filter() -> dict[str, float | int | None]:
         "oasisRiseTauMax": None,
         "oasisDecayTauMin": None,
         "oasisDecayTauMax": None,
+        "intervalRateMin": None,
+        "intervalRateMax": None,
         "cellTypeFilter": None,
         "classifierScoreMin": None,
         "classifierScoreMax": None,
@@ -739,6 +741,8 @@ def _morphology_preset_payload() -> dict[str, dict[str, float | int | None]]:
             "oasisRiseTauMax": None,
             "oasisDecayTauMin": None,
             "oasisDecayTauMax": None,
+            "intervalRateMin": None,
+            "intervalRateMax": None,
             "cellTypeFilter": None,
             "classifierScoreMin": None,
             "classifierScoreMax": None,
@@ -1346,6 +1350,23 @@ def _inferred_spike_kernel(
     return result
 
 
+def _interval_rate_metrics(spikes: np.ndarray, threshold: float, frame_rate: float) -> dict[str, float | None]:
+    """Median time between consecutive inferred events, and the firing rate that is its reciprocal.
+
+    Every frame whose inferred-spike value exceeds the threshold is an event, with no minimum
+    separation: a minimum separation would remove the short intervals within bursts that this
+    measure depends on. Both values are None with fewer than 2 events. The browser recomputes
+    these with the same definition.
+    """
+
+    values = np.asarray(spikes, dtype=np.float64)
+    frames = np.flatnonzero(np.isfinite(values) & (values > threshold))
+    if frames.size < 2 or not np.isfinite(frame_rate) or frame_rate <= 0:
+        return {"interval_firing_rate": None, "median_inter_event_interval_seconds": None}
+    interval = float(np.median(np.diff(frames))) / float(frame_rate)
+    return {"interval_firing_rate": 1.0 / interval, "median_inter_event_interval_seconds": interval}
+
+
 def _oasis_event_waveform_metrics(
     trace: np.ndarray,
     spikes: np.ndarray,
@@ -1395,6 +1416,7 @@ def _add_oasis_event_metrics(
         dff_metrics[roi]["inferred_spike_frames_above_threshold"] = int(
             np.count_nonzero(np.isfinite(oasis_spikes[roi]) & (np.asarray(oasis_spikes[roi], dtype=np.float64) > threshold))
         )
+        dff_metrics[roi].update(_interval_rate_metrics(oasis_spikes[roi], threshold, frame_rate))
     return dff_metrics
 
 
@@ -2248,6 +2270,32 @@ def _convert_trace_storage(html_path: Path, payload: dict[str, Any], trace_stora
             print(f"Wrote {label} to {path.name} beside the reviewer.")
 
 
+def _add_missing_interval_rates(html_path: Path, payload: dict[str, Any]) -> None:
+    """--html-only on a reviewer built before the interval firing rate existed: compute it from the
+    reviewer's own inferred spikes, at the threshold its other inferred spike metrics used."""
+
+    metrics = payload.get("dffMetrics") or []
+    if not payload.get("oasisAvailable") or not metrics or any("interval_firing_rate" in m for m in metrics):
+        return
+    shape = (int(payload["nRois"]), int(payload["nFrames"]))
+    if payload.get("oasisSpikes"):
+        spikes = np.frombuffer(base64.b64decode(payload["oasisSpikes"]), dtype="<f4").reshape(shape)
+    else:
+        path = html_path.parent / str(payload.get("oasisSidecarName") or "")
+        if not path.is_file():
+            return
+        spikes = np.load(path, mmap_mode="r")
+        if tuple(spikes.shape) != shape:
+            return
+    for roi, entry in enumerate(metrics):
+        threshold = entry.get("inferred_spike_metric_threshold")
+        if threshold is None:
+            threshold = entry.get("oasis_optimal_threshold")
+        if threshold is None:
+            threshold = payload.get("oasisEventThreshold", 0.05)
+        entry.update(_interval_rate_metrics(spikes[roi], float(threshold), float(payload["frameRate"])))
+
+
 def _rebuild_reviewer_html(
     html_path: Path,
     *,
@@ -2292,6 +2340,7 @@ def _rebuild_reviewer_html(
             print(f"Renamed {old_spikes} to {new_spikes}.")
         if new_path.exists():
             payload["oasisSidecarName"] = new_spikes
+    _add_missing_interval_rates(html_path, payload)
     _convert_trace_storage(html_path, payload, trace_storage, embed_limit_mb)
     for mode_key, name_key in (("dffStorageMode", "dffSidecarName"), ("oasisStorageMode", "oasisSidecarName")):
         sidecar = payload.get(name_key)
@@ -2970,7 +3019,8 @@ canvas {{ width: 100%; display: block; background: #fff; border: 1px solid #d0d5
       </div>
       <div id="inferredSpikeMetricSources" class="info-box" hidden>
         <ul class="info-list">
-          <li>Computed from each ROI&apos;s transient, estimated by regressing its dF/F on the frames whose inferred-spike value is above the threshold (lags &minus;0.5 to 2 s): SNR is the peak over the SD of the pre-event part, rise tau the 10&ndash;90% rise, decay tau an exponential fit.</li>
+          <li>SNR and the taus are computed from each ROI&apos;s transient, estimated by regressing its dF/F on the frames whose inferred-spike value is above the threshold (lags &minus;0.5 to 2 s): SNR is the peak over the SD of the pre-event part, rise tau the 10&ndash;90% rise, decay tau an exponential fit.</li>
+          <li><strong>Firing rate: 1 / median inter-event interval</strong> is one over the median time between consecutive frames above the threshold. ROIs with fewer than 2 such frames have no value: they fail this filter when it is used and sort last.</li>
           <li>Work with any ROI-by-frame inferred-spike array, whatever method produced it.</li>
           <li>The <strong>Spike threshold</strong> here and the dF/F panel&apos;s spike threshold are one setting; <strong>Recompute inferred spike metrics</strong> recalculates these values for every ROI at it, in raw or per-ROI SD units.</li>
         </ul>
@@ -2991,6 +3041,9 @@ canvas {{ width: 100%; display: block; background: #fff; border: 1px solid #d0d5
         <label>Inferred spike decay tau min (s) <span class="threshold-default" id="oasisDecayTauMinDefault"></span><input id="oasisDecayTauMin" type="number" step="0.01" placeholder="Not Used"></label>
         <label>Inferred spike decay tau max (s) <span class="threshold-default" id="oasisDecayTauMaxDefault"></span><input id="oasisDecayTauMax" type="number" step="0.01" placeholder="Not Used"></label>
         <details class="metric-histogram-panel" open><summary>Inferred spike decay tau</summary><canvas class="metric-histogram" data-metric="oasis_decay_tau_seconds" data-min="oasisDecayTauMin" data-max="oasisDecayTauMax" aria-label="Inferred spike decay tau distribution"></canvas></details>
+        <label>Firing rate (1 / median interval) min (events/s) <span class="threshold-default" id="intervalRateMinDefault"></span><input id="intervalRateMin" type="number" step="0.01" placeholder="Not Used"></label>
+        <label>Firing rate (1 / median interval) max (events/s) <span class="threshold-default" id="intervalRateMaxDefault"></span><input id="intervalRateMax" type="number" step="0.01" placeholder="Not Used"></label>
+        <details class="metric-histogram-panel" open><summary>Firing rate: 1 / median inter-event interval</summary><canvas class="metric-histogram" data-metric="interval_firing_rate" data-min="intervalRateMin" data-max="intervalRateMax" aria-label="Firing rate (1 / median inter-event interval) distribution"></canvas></details>
       </div>
       <div class="filter-controls custom-metric-slot" data-section="inferred_spike"></div>
       <div class="filter-subsection-title">Save Filter Sets</div>
@@ -3069,6 +3122,7 @@ canvas {{ width: 100%; display: block; background: #fff; border: 1px solid #d0d5
           <label><input type="checkbox" name="sortMetric" value="oasis_event_snr"> Inferred spike SNR</label>
           <label><input type="checkbox" name="sortMetric" value="oasis_rise_tau_seconds"> Inferred spike rise tau</label>
           <label><input type="checkbox" name="sortMetric" value="oasis_decay_tau_seconds"> Inferred spike decay tau</label>
+          <label><input type="checkbox" name="sortMetric" value="interval_firing_rate"> Firing rate: 1 / median inter-event interval</label>
           <div class="custom-sort-slot" data-section="inferred_spike"></div>
           <div id="customSortMetrics"></div>
         </div>
@@ -3249,7 +3303,7 @@ canvas {{ width: 100%; display: block; background: #fff; border: 1px solid #d0d5
                 <ul class="info-list">
           <li>Every ROI is grouped by its current label and the plots regroup as you label; ROIs a filter labeled Bad count as Bad.</li>
           <li><strong>ROIs by label</strong>: counts and fractions.</li>
-          <li><strong>Firing rate by label</strong>: inferred spikes above threshold per second, as a density per label.</li>
+          <li><strong>Firing rate by label</strong>: a density per label. <strong>Events / duration</strong> counts inferred events (at least 0.25 s apart) per second; <strong>1 / median interval</strong> is one over the median time between consecutive frames above threshold, and needs at least 2 of them.</li>
           <li><strong>Average transient</strong>: each ROI&apos;s spike-triggered dF/F, mean &plusmn; s.e.m. across ROIs, with windows beyond |dF/F| 20 left out.</li>
         </ul>
                 <p><a class="docs-link" href="https://najafi-laboratory.github.io/adROIt-qc/interface-reference/#summary-of-good-bad-and-unsure-rois" target="_blank" rel="noopener noreferrer">How the summary is computed</a></p>
@@ -3263,7 +3317,7 @@ canvas {{ width: 100%; display: block; background: #fff; border: 1px solid #d0d5
                 <div class="summary-section summary-rate">
                   <div class="gbu-plot-head">
                     <div class="gbu-plot-title" id="gbuRateTitle">Firing rate by label</div>
-                    
+                    <div class="rate-toggle" role="group" aria-label="Firing rate measure"><button type="button" data-rate-mode="count" aria-pressed="true" title="Number of inferred events divided by the recording duration">Events / duration</button><button type="button" data-rate-mode="interval" aria-pressed="false" title="One over the median time between consecutive inferred events">1 / median interval</button></div>
                   </div>
                   <div class="canvas-box"><canvas id="gbuRateCanvas"></canvas></div>
                 </div>
@@ -4587,6 +4641,7 @@ function metricValue(roi, metric) {{
   if (metric === "oasis_event_snr") return dffMetric(roi, "oasis_event_snr");
   if (metric === "oasis_rise_tau_seconds") return dffMetric(roi, "oasis_rise_tau_seconds");
   if (metric === "oasis_decay_tau_seconds") return dffMetric(roi, "oasis_decay_tau_seconds");
+  if (metric === "interval_firing_rate") return dffMetric(roi, "interval_firing_rate");
   if (metric === "cell_type_code") return data.cellTypeLabels?.[roi] ?? NaN;
   if (metric === "classifier_score") return data.roiModelScores?.[roi]?.probability ?? NaN;
   if (metric === "roi_area") return data.dffMetrics[roi].roi_area;
@@ -4608,6 +4663,7 @@ function metricLabel(metric) {{
   if (metric === "oasis_event_snr") return "inferred spike SNR";
   if (metric === "oasis_rise_tau_seconds") return "inferred spike rise tau";
   if (metric === "oasis_decay_tau_seconds") return "inferred spike decay tau";
+  if (metric === "interval_firing_rate") return "firing rate (1 / median interval)";
   if (metric === "cell_type_code") return "cell identity code";
   if (metric === "classifier_score") return "classifier score";
   if (metric === "roi_area") return "ROI area (px)";
@@ -4668,6 +4724,7 @@ function updateMetricDefaults() {{
   const oasisSnr = finiteMetricValues("oasis_event_snr");
   const oasisRiseTau = finiteMetricValues("oasis_rise_tau_seconds");
   const oasisDecayTau = finiteMetricValues("oasis_decay_tau_seconds");
+  const intervalRate = finiteMetricValues("interval_firing_rate");
   const roiModelProbability = finiteMetricValues("classifier_score");
   // Lines and the values in parentheses use the loaded filter set where it sets a field,
   // and otherwise a starting statistic of this session's distribution.
@@ -4693,6 +4750,8 @@ function updateMetricDefaults() {{
   startFrom("oasisRiseTauMax", percentile(oasisRiseTau, 0.75), "75th pct");
   startFrom("oasisDecayTauMin", percentile(oasisDecayTau, 0.25), "25th pct");
   startFrom("oasisDecayTauMax", percentile(oasisDecayTau, 0.75), "75th pct");
+  startFrom("intervalRateMin", percentile(intervalRate, 0.25), "25th pct");
+  startFrom("intervalRateMax", percentile(intervalRate, 0.75), "75th pct");
   startFrom("classifierScoreMin", mean(roiModelProbability), "mean");
   
   for (const definition of customMetricDefinitions()) {{
@@ -4723,6 +4782,8 @@ function updateMetricDefaults() {{
   document.getElementById("oasisRiseTauMaxDefault").textContent = oasisRiseTau.length ? referenceText("oasisRiseTauMax") : "";
   document.getElementById("oasisDecayTauMinDefault").textContent = oasisDecayTau.length ? referenceText("oasisDecayTauMin") : "";
   document.getElementById("oasisDecayTauMaxDefault").textContent = oasisDecayTau.length ? referenceText("oasisDecayTauMax") : "";
+  document.getElementById("intervalRateMinDefault").textContent = intervalRate.length ? referenceText("intervalRateMin") : "";
+  document.getElementById("intervalRateMaxDefault").textContent = intervalRate.length ? referenceText("intervalRateMax") : "";
   document.getElementById("classifierScoreMinDefault").textContent = roiModelProbability.length ? referenceText("classifierScoreMin") : "";
   configureOasisFilterControls();
 }}
@@ -4733,6 +4794,8 @@ function configureOasisFilterControls() {{
     ["oasisRiseTauMax", "oasis_rise_tau_seconds"],
     ["oasisDecayTauMin", "oasis_decay_tau_seconds"],
     ["oasisDecayTauMax", "oasis_decay_tau_seconds"],
+    ["intervalRateMin", "interval_firing_rate"],
+    ["intervalRateMax", "interval_firing_rate"],
   ];
   for (const [inputId, metric] of oasisMetricIds) {{
     const input = document.getElementById(inputId);
@@ -5249,7 +5312,7 @@ function setSelected(roi) {{
   if (data.oasisAvailable) setOasisThreshold(thresholdScope !== "all" && sdModeActive() ? thresholdFromK(oasisThresholdK, spikeThresholdStats(selected)) : defaultThresholdFor(selected), false);
   document.getElementById("roiInput").value = suite2pRoi;
   document.getElementById("roiDetailsSummary").textContent = "Selected ROI Details";
-  document.getElementById("readout").textContent = `cell identity ${{cellType}}${{roiModelText}} | area ${{fmt(dffMetrics.roi_area)}} px | skew ${{fmt(metrics.skew)}} connect ${{metrics.connect}} aspect ${{fmt(metrics.aspect)}} compact ${{fmt(metrics.compact)}} | SNR: 95/50 percentile ${{fmt(snr9550)}} | SNR: CaImAn (large-transient score) ${{fmt(postdocSnr)}} | inferred spike SNR ${{fmt(dffMetricValue(dffMetrics, "oasis_event_snr"))}} | rise tau ${{fmt(dffMetricValue(dffMetrics, "oasis_rise_tau_seconds"))}} s | decay tau ${{fmt(dffMetricValue(dffMetrics, "oasis_decay_tau_seconds"))}} s`;
+  document.getElementById("readout").textContent = `cell identity ${{cellType}}${{roiModelText}} | area ${{fmt(dffMetrics.roi_area)}} px | skew ${{fmt(metrics.skew)}} connect ${{metrics.connect}} aspect ${{fmt(metrics.aspect)}} compact ${{fmt(metrics.compact)}} | SNR: 95/50 percentile ${{fmt(snr9550)}} | SNR: CaImAn (large-transient score) ${{fmt(postdocSnr)}} | inferred spike SNR ${{fmt(dffMetricValue(dffMetrics, "oasis_event_snr"))}} | rise tau ${{fmt(dffMetricValue(dffMetrics, "oasis_rise_tau_seconds"))}} s | decay tau ${{fmt(dffMetricValue(dffMetrics, "oasis_decay_tau_seconds"))}} s | firing rate (1 / median interval) ${{Number.isFinite(dffMetric(selected, "interval_firing_rate")) ? `${{fmt(dffMetric(selected, "interval_firing_rate"))}} events/s (median interval ${{fmt(dffMetric(selected, "median_inter_event_interval_seconds"))}} s)` : "not available"}}`;
   document.querySelectorAll(".roi").forEach(c => c.classList.toggle("selected", Number(c.dataset.roi) === selected));
   updateLabelControls();
   updateSortCurrent();
@@ -5377,6 +5440,7 @@ function readFilter() {{
     oasisEventSnrMin: filterValue("oasisEventSnrMin"),
     oasisRiseTauMin: filterValue("oasisRiseTauMin"), oasisRiseTauMax: filterValue("oasisRiseTauMax"),
     oasisDecayTauMin: filterValue("oasisDecayTauMin"), oasisDecayTauMax: filterValue("oasisDecayTauMax"),
+    intervalRateMin: filterValue("intervalRateMin"), intervalRateMax: filterValue("intervalRateMax"),
     cellTypeFilter: readCategoryFilter(),
     classifierScoreMin: filterValue("classifierScoreMin"),
     classifierScoreMax: filterValue("classifierScoreMax"),
@@ -5409,7 +5473,7 @@ function normalizeFilter(filter) {{
     const value = Number(filter[key]);
     normalized[key] = Number.isFinite(value) ? value : null;
   }}
-  for (const key of ["eventSnrMin","eventSnrMax","andreaPostdocSnrMin","andreaPostdocSnrMax","roiAreaMin","roiAreaMax","oasisEventSnrMin","oasisRiseTauMin","oasisRiseTauMax","oasisDecayTauMin","oasisDecayTauMax","classifierScoreMin","classifierScoreMax"]) {{
+  for (const key of ["eventSnrMin","eventSnrMax","andreaPostdocSnrMin","andreaPostdocSnrMax","roiAreaMin","roiAreaMax","oasisEventSnrMin","oasisRiseTauMin","oasisRiseTauMax","oasisDecayTauMin","oasisDecayTauMax","intervalRateMin","intervalRateMax","classifierScoreMin","classifierScoreMax"]) {{
     if (filter[key] === null || filter[key] === undefined || String(filter[key]).trim() === "") {{
       normalized[key] = null;
       continue;
@@ -5505,6 +5569,7 @@ function passesFilter(roi, metrics, filter) {{
   const oasisEventSnr = dffMetricValue(dffMetrics, "oasis_event_snr");
   const oasisRiseTau = dffMetricValue(dffMetrics, "oasis_rise_tau_seconds");
   const oasisDecayTau = dffMetricValue(dffMetrics, "oasis_decay_tau_seconds");
+  const intervalRate = dffMetricValue(dffMetrics, "interval_firing_rate");
   const roiModelProbability = metricValue(roi, "classifier_score");
   const cellTypeFilter = Array.isArray(filter.cellTypeFilter) ? filter.cellTypeFilter : [];
   const cellTypeValue = data.cellTypeLabels?.[roi];
@@ -5531,6 +5596,8 @@ function passesFilter(roi, metrics, filter) {{
     passesUpper(oasisRiseTau, filter.oasisRiseTauMax) &&
     passesLower(oasisDecayTau, filter.oasisDecayTauMin) &&
     passesUpper(oasisDecayTau, filter.oasisDecayTauMax) &&
+    passesLower(intervalRate, filter.intervalRateMin) &&
+    passesUpper(intervalRate, filter.intervalRateMax) &&
     passesLower(roiModelProbability, filter.classifierScoreMin) &&
     passesUpper(roiModelProbability, filter.classifierScoreMax) &&
     cellTypePass &&
@@ -5544,6 +5611,7 @@ function morphologyReasons(metrics, dffMetrics, filter, roi = null) {{
   const oasisEventSnr = dffMetricValue(dffMetrics, "oasis_event_snr");
   const oasisRiseTau = dffMetricValue(dffMetrics, "oasis_rise_tau_seconds");
   const oasisDecayTau = dffMetricValue(dffMetrics, "oasis_decay_tau_seconds");
+  const intervalRate = dffMetricValue(dffMetrics, "interval_firing_rate");
   const roiModelProbability = metricValue(roi, "classifier_score");
   const cellTypeFilter = Array.isArray(filter.cellTypeFilter) ? filter.cellTypeFilter : [];
   if (roi === null || roi === undefined) roi = data.dffMetrics.indexOf(dffMetrics);
@@ -5563,6 +5631,12 @@ function morphologyReasons(metrics, dffMetrics, filter, roi = null) {{
   if (!passesUpper(oasisRiseTau, filter.oasisRiseTauMax)) reasons.push(`inferred spike rise tau ${{fmt(oasisRiseTau)}} above ${{filter.oasisRiseTauMax}}`);
   if (!passesLower(oasisDecayTau, filter.oasisDecayTauMin)) reasons.push(`inferred spike decay tau ${{fmt(oasisDecayTau)}} below ${{filter.oasisDecayTauMin}}`);
   if (!passesUpper(oasisDecayTau, filter.oasisDecayTauMax)) reasons.push(`inferred spike decay tau ${{fmt(oasisDecayTau)}} above ${{filter.oasisDecayTauMax}}`);
+  if (!Number.isFinite(intervalRate)) {{
+    if (Number.isFinite(filter.intervalRateMin) || Number.isFinite(filter.intervalRateMax)) reasons.push("firing rate (1 / median interval) not available: fewer than 2 inferred events");
+  }} else {{
+    if (!passesLower(intervalRate, filter.intervalRateMin)) reasons.push(`firing rate (1 / median interval) ${{fmt(intervalRate)}} below ${{filter.intervalRateMin}}`);
+    if (!passesUpper(intervalRate, filter.intervalRateMax)) reasons.push(`firing rate (1 / median interval) ${{fmt(intervalRate)}} above ${{filter.intervalRateMax}}`);
+  }}
   if (!passesLower(roiModelProbability, filter.classifierScoreMin)) reasons.push(`classifier score ${{fmt(roiModelProbability)}} below ${{filter.classifierScoreMin}}`);
   if (!passesUpper(roiModelProbability, filter.classifierScoreMax)) reasons.push(`classifier score ${{fmt(roiModelProbability)}} above ${{filter.classifierScoreMax}}`);
   if (cellTypeFilter.length) {{
@@ -6331,7 +6405,23 @@ var gbuRoiStats = null;
 var gbuGeneration = 0;
 var gbuProgress = 0;
 var gbuDrawPending = false;
-var gbuRateMode = "label";  // firing rate is shown by label only
+var gbuRateMode = "count";  // "count": events / duration; "interval": 1 / median inter-event interval
+function gbuRateAxisLabel() {{ return gbuRateMode === "interval" ? "1 / median interval (events/s)" : "Firing rate (events/s)"; }}
+function gbuRateOf(stats) {{ return !stats ? NaN : gbuRateMode === "interval" ? stats.intervalRate : stats.rate; }}
+function medianEventInterval(sp, threshold) {{
+  // Median seconds between consecutive frames above threshold; NaN with fewer than 2 of them.
+  // No minimum separation: the short intervals within bursts are what this measure depends on.
+  // Same definition as _interval_rate_metrics in the generator.
+  if (!sp) return NaN;
+  const gaps = [];
+  let last = -1;
+  for (let f = 0; f < sp.length; f++) {{
+    if (!Number.isFinite(sp[f]) || sp[f] <= threshold) continue;
+    if (last >= 0) gaps.push(f - last);
+    last = f;
+  }}
+  return gaps.length ? medianOf(gaps) / data.frameRate : NaN;
+}}
 function gbuDefaultThreshold(roi) {{ return defaultThresholdFor(roi); }}
 function thresholdEvents(roi, threshold) {{
   // Event frames exactly as in selectedOasisDiagnostics, without the waveform and decay fit.
@@ -6386,7 +6476,7 @@ function gbuRoiSummary(roi) {{
     if (!waveform.every(Number.isFinite)) waveform = null;
   }}
   const times = Array.from({{length: len}}, (_, i) => (i - preFrames) / data.frameRate);
-  return {{ rate: d.events.length / seconds, waveform, times, kept, excluded }};
+  return {{ rate: d.events.length / seconds, intervalRate: 1 / medianEventInterval(spikeTrace(roi), threshold), waveform, times, kept, excluded }};
 }}
 function gbuExclusionText() {{
   if (!Array.isArray(gbuRoiStats)) return "";
@@ -6400,6 +6490,14 @@ function gbuExclusionText() {{
   if (!windows) return "";
   return ` Left out of the average transients: ${{windows.toLocaleString()}} event window${{windows === 1 ? "" : "s"}} reaching |dF/F| > ${{GBU_MAX_ABS_DFF}}`
     + (rois ? `, which leaves ${{rois}} ROI${{rois === 1 ? "" : "s"}} with no transient.` : ".");
+}}
+function gbuIntervalMissingText() {{
+  if (gbuRateMode !== "interval" || !Array.isArray(gbuRoiStats)) return "";
+  let n = 0;
+  for (let roi = 0; roi < gbuRoiStats.length; roi++) {{
+    if ((labels[roi] === 0 || labels[roi] === 1 || labels[roi] === 2) && !Number.isFinite(gbuRateOf(gbuRoiStats[roi]))) n += 1;
+  }}
+  return n ? ` ${{n}} labeled ROI${{n === 1 ? " has" : "s have"}} fewer than 2 events, so no median interval.` : "";
 }}
 function invalidateGbuSummary() {{ startGbuSummary(); }}
 function startGbuSummary() {{
@@ -6529,13 +6627,13 @@ function drawGbuSummary() {{
   if (note) {{
     note.textContent = spikesMissing
       ? `${{labels.length}} ROIs: ${{counts.get(1)}} good, ${{counts.get(0)}} bad, ${{counts.get(2)}} unsure, ${{counts.get(-1)}} not labeled.`
-      : ready ? `${{labels.length}} ROIs: ${{counts.get(1)}} good, ${{counts.get(0)}} bad, ${{counts.get(2)}} unsure, ${{counts.get(-1)}} not labeled.` + gbuExclusionText()
+      : ready ? `${{labels.length}} ROIs: ${{counts.get(1)}} good, ${{counts.get(0)}} bad, ${{counts.get(2)}} unsure, ${{counts.get(-1)}} not labeled.` + gbuIntervalMissingText() + gbuExclusionText()
       : `Computing per-ROI transients and firing rates: ${{Math.round(100 * gbuProgress)}}%`;
   }}
   if (!ready) {{
     const loading = sidecarsPending > 0 && window.location.protocol !== "file:";
     if (tc) gbuEmptyPlot(tc, "Time from inferred spike (s)", "dF/F", spikesMissing ? (loading ? "Loading dF/F and inferred spikes..." : "Load dF/F and inferred spikes files to view average transients of ROIs by label") : "Computing...");
-    if (rc && gbuRateMode !== "roi") gbuEmptyPlot(rc, "Firing rate (events/s)", "Density", spikesMissing ? (loading ? "Loading inferred spikes..." : "Load inferred spikes file to view firing rate distribution of ROIs by label") : "Computing...");
+    if (rc) gbuEmptyPlot(rc, gbuRateAxisLabel(), "Density", spikesMissing ? (loading ? "Loading inferred spikes..." : "Load inferred spikes file to view firing rate distribution of ROIs by label") : "Computing...");
     return;
   }}
   if (tc) {{
@@ -6590,14 +6688,14 @@ function drawGbuSummary() {{
       }});
     }}
   }}
-  if (rc && gbuRateMode !== "roi") {{
+  if (rc) {{
     const groups = [];
     const pooled = [];
     for (const g of GBU_GROUPS) {{
       const values = [];
       for (let roi = 0; roi < gbuRoiStats.length; roi++) {{
-        const s = gbuRoiStats[roi];
-        if (s && labels[roi] === g.code && Number.isFinite(s.rate)) values.push(s.rate);
+        const rate = gbuRateOf(gbuRoiStats[roi]);
+        if (labels[roi] === g.code && Number.isFinite(rate)) values.push(rate);
       }}
       values.sort((a, b) => a - b);
       for (const v of values) pooled.push(v);
@@ -6618,7 +6716,7 @@ function drawGbuSummary() {{
     const l = 46 * rc.r, rr = 8 * rc.r, t = 8 * rc.r, b = 32 * rc.r, pw = rc.w - l - rr, ph = rc.h - t - b;
     const xOf = x => l + x / hi * pw;
     const yOf = y => t + (1 - y / yMax) * ph;
-    drawAxes(rc.ctx, rc.w, rc.h, l, t, pw, ph, "Firing rate (events/s)", "Density", {{ xLabelY: rc.h - 4 * rc.r, yLabelX: 10 * rc.r }});
+    drawAxes(rc.ctx, rc.w, rc.h, l, t, pw, ph, gbuRateAxisLabel(), "Density", {{ xLabelY: rc.h - 4 * rc.r, yLabelX: 10 * rc.r }});
     drawNumericTicks(rc.ctx, l, t, pw, ph, 0, hi, 0, yMax, 4, 3);
     if (!counts.get(1) && !counts.get(0) && !counts.get(2)) {{
       rc.ctx.fillStyle = "#475467"; rc.ctx.font = `${{11 * rc.r}}px Arial`; rc.ctx.textAlign = "center"; rc.ctx.textBaseline = "middle";
@@ -6648,7 +6746,9 @@ function drawGbuSummary() {{
       const n = cv.values.length;
       const text = n ? `${{cv.g.name}} (n = ${{n}}, median ${{cv.median.toPrecision(3)}}/s)` : `${{cv.g.name}} (n = 0)`;
       ctx.fillStyle = color; ctx.font = `${{11 * rc.r}}px Arial`; ctx.textAlign = "right"; ctx.textBaseline = "top";
-      ctx.fillText(text, l + pw - 4 * rc.r, t + 4 * rc.r + k * 14 * rc.r);
+      // the median interval itself is added where the plot is wide enough for it
+      const longer = n && gbuRateMode === "interval" ? text.replace(/\)$/, `, every ${{(1 / cv.median).toPrecision(2)}} s)`) : text;
+      ctx.fillText(ctx.measureText(longer).width <= pw - 8 * rc.r ? longer : text, l + pw - 4 * rc.r, t + 4 * rc.r + k * 14 * rc.r);
     }});
   }}
 }}
@@ -6918,6 +7018,7 @@ function metricSpreadsheetRows() {{
     const oasisEventSnr = dffMetricValue(dffMetrics, "oasis_event_snr");
     const oasisRiseTau = dffMetricValue(dffMetrics, "oasis_rise_tau_seconds");
     const oasisDecayTau = dffMetricValue(dffMetrics, "oasis_decay_tau_seconds");
+    const intervalRate = dffMetricValue(dffMetrics, "interval_firing_rate");
     const cellTypeCode = data.cellTypeLabels?.[roi] ?? null;
     const roiModelScore = data.roiModelScores?.[roi] || null;
     const roiModelScoreState = roiModelScore?.state === "gray" ? "unsure" : roiModelScore?.state ?? "";
@@ -6949,6 +7050,8 @@ function metricSpreadsheetRows() {{
       oasisEventSnr,
       oasisRiseTau,
       oasisDecayTau,
+      intervalRate,
+      medianInterval: dffMetricValue(dffMetrics, "median_inter_event_interval_seconds"),
       spikeMetricThreshold: dffMetricValue(dffMetrics, "inferred_spike_metric_threshold") ?? dffMetricValue(dffMetrics, "oasis_optimal_threshold"),
       spikeFramesAbove: dffMetricValue(dffMetrics, "inferred_spike_frames_above_threshold"),
       customMetrics,
@@ -6963,6 +7066,7 @@ function metricSpreadsheetRows() {{
         oasisEventSnr: !passesLower(oasisEventSnr, filter.oasisEventSnrMin),
         oasisRiseTau: !(passesLower(oasisRiseTau, filter.oasisRiseTauMin) && passesUpper(oasisRiseTau, filter.oasisRiseTauMax)),
         oasisDecayTau: !(passesLower(oasisDecayTau, filter.oasisDecayTauMin) && passesUpper(oasisDecayTau, filter.oasisDecayTauMax)),
+        intervalRate: !(passesLower(intervalRate, filter.intervalRateMin) && passesUpper(intervalRate, filter.intervalRateMax)),
         classifierScore: !(passesLower(roiModelScore?.probability, filter.classifierScoreMin) && passesUpper(roiModelScore?.probability, filter.classifierScoreMax)),
         customMetrics: customMetricFail,
       }},
@@ -6990,6 +7094,8 @@ function spreadsheetColumns() {{
     ["inferred_spike_snr", row => fmt(row.oasisEventSnr)],
     ["inferred_spike_rise_tau_seconds", row => fmt(row.oasisRiseTau)],
     ["inferred_spike_decay_tau_seconds", row => fmt(row.oasisDecayTau)],
+    ["firing_rate_median_interval_hz", row => fmt(row.intervalRate)],
+    ["median_inter_event_interval_seconds", row => fmt(row.medianInterval)],
     ["inferred_spike_metric_threshold", row => fmt(row.spikeMetricThreshold)],
     ["inferred_spike_frames_above_threshold", row => row.spikeFramesAbove ?? ""],
   ].map(([key, get]) => ({{key, get}}));
@@ -7318,6 +7424,13 @@ startGbuSummary();
 document.getElementById("summaryHide")?.addEventListener("click", () => setGbuSummaryVisible(false));
 document.getElementById("summaryShow")?.addEventListener("click", () => setGbuSummaryVisible(true));
 
+document.querySelectorAll("[data-rate-mode]").forEach(button => {{
+  button.addEventListener("click", () => {{
+    gbuRateMode = button.dataset.rateMode;
+    document.querySelectorAll("[data-rate-mode]").forEach(b => b.setAttribute("aria-pressed", String(b === button)));
+    scheduleGbuSummaryDraw();
+  }});
+}});
 document.querySelectorAll("[data-transient-mode]").forEach(button => {{
   button.addEventListener("click", () => {{
     gbuTransientMode = button.dataset.transientMode;
@@ -7356,7 +7469,7 @@ bindFovResizer(document.getElementById("fovSplitter"), "x");
 bindFovResizer(document.getElementById("fovResizeIcon"), "corner");
 layoutFovRow();
 if (document.readyState !== "complete") window.addEventListener("load", layoutFovRow);
-["skewMin","skewMax","maxConnect","aspectMin","aspectMax","compactMin","compactMax","roiAreaMin","roiAreaMax","eventSnrMin","andreaPostdocSnrMin","oasisEventSnrMin","oasisRiseTauMin","oasisRiseTauMax","oasisDecayTauMin","oasisDecayTauMax","classifierScoreMin","classifierScoreMax"].forEach(id => {{
+["skewMin","skewMax","maxConnect","aspectMin","aspectMax","compactMin","compactMax","roiAreaMin","roiAreaMax","eventSnrMin","andreaPostdocSnrMin","oasisEventSnrMin","oasisRiseTauMin","oasisRiseTauMax","oasisDecayTauMin","oasisDecayTauMax","intervalRateMin","intervalRateMax","classifierScoreMin","classifierScoreMax"].forEach(id => {{
   const element = document.getElementById(id);
   if (!element) return;
   element.addEventListener("change", evaluateFilter);
@@ -7415,6 +7528,7 @@ window.addEventListener("resize", () => {{ syncControlColumnHeight(); layoutFovR
 const RANGE_LABEL_BUILT_IN = [
   "classifier_score", "aspect", "compact", "connectivity", "roi_area", "skew",
   "snr_95_50", "andrea_postdoc_snr", "oasis_event_snr", "oasis_rise_tau_seconds", "oasis_decay_tau_seconds",
+  "interval_firing_rate",
 ];
 function rangeLabelMetrics() {{
   const metrics = RANGE_LABEL_BUILT_IN.filter(metric => finiteMetricValues(metric).length);
@@ -7846,6 +7960,9 @@ function recomputeSpikeMetrics() {{
       target.oasis_decay_tau_seconds = Number.isFinite(m.decay) ? m.decay : null;
       target.inferred_spike_metric_threshold = Number.isFinite(threshold) ? threshold : null;
       target.inferred_spike_frames_above_threshold = m.nFrames;
+      const interval = medianEventInterval(spikeTrace(roi), threshold);
+      target.interval_firing_rate = Number.isFinite(interval) ? 1 / interval : null;
+      target.median_inter_event_interval_seconds = Number.isFinite(interval) ? interval : null;
     }}
     notes.forEach(n => {{ n.textContent = `Recomputing inferred spike metrics: ${{roi.toLocaleString()}} of ${{data.nRois.toLocaleString()}} ROIs...`; }});
     if (roi < data.nRois) {{ setTimeout(step, 0); return; }}

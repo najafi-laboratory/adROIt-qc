@@ -143,3 +143,31 @@ def test_caiman_converter(tmp_path):
     assert [int(r["npix"]) for r in sorted(p["rois"], key=lambda r: r["roi"])] == [int((mask == k + 1).sum()) for k in range(N_ROIS)]
     status = next(d for d in p["customRoiMetrics"]["definitions"] if d["key"] == "caiman_status")
     assert status["kind"] == "categorical" and status["categories"] == {"0": "rejected", "1": "accepted"}
+
+
+# ---------- interval firing rate ----------
+
+def test_interval_rate_known_values():
+    from adroit_qc.summary import _interval_rate_metrics
+    spikes = np.zeros(300, np.float32)
+    spikes[[10, 13, 16, 100, 250]] = 1.0  # intervals 3, 3, 84, 150 frames: median 43.5
+    m = _interval_rate_metrics(spikes, 0.05, 30.0)
+    assert m["median_inter_event_interval_seconds"] == pytest.approx(43.5 / 30)
+    assert m["interval_firing_rate"] == pytest.approx(30 / 43.5)
+    spikes[:] = 0; spikes[[5, 6]] = [1.0, np.nan]  # one usable event: no interval
+    assert _interval_rate_metrics(spikes, 0.05, 30.0) == {"interval_firing_rate": None, "median_inter_event_interval_seconds": None}
+
+
+@pytest.mark.parametrize("force_embed", [True, False])
+def test_html_only_adds_interval_rate_to_older_reviewers(dense_session, tmp_path, force_embed):
+    from adroit_qc import summary as ps
+    out = tmp_path / "out"
+    html, p = build(dense_session, out, force_embed=force_embed)
+    assert all(m["interval_firing_rate"] > 0 for m in p["dffMetrics"])
+    old = payload_of(html)
+    for m in old["dffMetrics"]:
+        del m["interval_firing_rate"], m["median_inter_event_interval_seconds"]
+    ps._render_reviewer_html(html, old, input_layout_name=old["inputLayout"])
+    assert "interval_firing_rate" not in payload_of(html)["dffMetrics"][0]
+    _, q = build(dense_session, out, html_only=True)
+    assert q["dffMetrics"] == p["dffMetrics"]
