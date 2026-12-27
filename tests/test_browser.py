@@ -77,3 +77,19 @@ def test_spreadsheet_csv_follows_column_choice(page_of):
     assert len(rows) == N_ROIS + 1 and rows[1][1] == "not labeled"
     page.evaluate("setSpreadsheetExcluded([])")
     assert not errors
+
+
+def test_selected_roi_heading_follows_label_display(page_of):
+    """The trace heading's "of N" must match the visible ROIs after each Show ROIs change, even when the selected ROI stays in view."""
+    page, errors, _ = page_of
+    page.evaluate("for (let r = 0; r < data.nRois; r++) labels[r] = r % 3 === 0 ? 1 : (r % 3 === 1 ? 0 : 2); setSelected(2); updateLabelControls()")
+    page.click("#showRoiSummary")
+    for value in ("good", "bad", "unlabeled"):
+        page.uncheck(f".roi-display-checkbox[value={value}]")
+        shown = page.evaluate("visibleRois.length")
+        heading = page.evaluate("document.getElementById('traceTitle').textContent")
+        position = page.evaluate("document.getElementById('selectedSortPosition').textContent")
+        assert f"of {shown} " in heading, (value, shown, heading)
+        assert f"of {shown} " in position, (value, shown, position)
+    assert page.evaluate("visibleRois.length") == len([r for r in range(N_ROIS) if r % 3 == 2])
+    assert not errors

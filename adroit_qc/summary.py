@@ -5167,6 +5167,8 @@ function currentSortPositionText() {{
 function updateSortCurrent() {{
   document.getElementById("sortCurrent").textContent = `Current order: ${{sortMetricText()}}, ${{sortDirectionText()}}`;
   document.getElementById("selectedSortPosition").textContent = currentSortPositionText();
+  // The trace heading shows the same position, so refresh it whenever the visible set or the order changes.
+  document.getElementById("traceTitle").textContent = `Selected ROI - ${{ROI_INDEX_LABEL}} ${{data.suite2pIndices[selected]}}, ${{currentSortPositionText()}}`;
 }}
 function syncStackInputs() {{
   document.getElementById("yStart").value = y0;
@@ -5248,7 +5250,6 @@ function setSelected(roi) {{
   document.getElementById("roiInput").value = suite2pRoi;
   document.getElementById("roiDetailsSummary").textContent = "Selected ROI Details";
   document.getElementById("readout").textContent = `cell identity ${{cellType}}${{roiModelText}} | area ${{fmt(dffMetrics.roi_area)}} px | skew ${{fmt(metrics.skew)}} connect ${{metrics.connect}} aspect ${{fmt(metrics.aspect)}} compact ${{fmt(metrics.compact)}} | SNR: 95/50 percentile ${{fmt(snr9550)}} | SNR: CaImAn (large-transient score) ${{fmt(postdocSnr)}} | inferred spike SNR ${{fmt(dffMetricValue(dffMetrics, "oasis_event_snr"))}} | rise tau ${{fmt(dffMetricValue(dffMetrics, "oasis_rise_tau_seconds"))}} s | decay tau ${{fmt(dffMetricValue(dffMetrics, "oasis_decay_tau_seconds"))}} s`;
-  document.getElementById("traceTitle").textContent = `Selected ROI - ${{ROI_INDEX_LABEL}} ${{suite2pRoi}}, ${{currentSortPositionText()}}`;
   document.querySelectorAll(".roi").forEach(c => c.classList.toggle("selected", Number(c.dataset.roi) === selected));
   updateLabelControls();
   updateSortCurrent();
@@ -5305,9 +5306,9 @@ function updateVisibleRois(resetRange = false) {{
   }});
   const redOverlayMode = document.getElementById("redOverlayMode");
   if (redOverlayMode) setRedOverlayMode(redOverlayMode.value);
-  if (!visibleRois.length) draw();
+  if (!visibleRois.length) {{ updateSortCurrent(); draw(); }}
   else if (!visibleRois.includes(selected)) setSelected(visibleRois[0]);
-  else {{ ensureSelectedInStack(); draw(); }}
+  else {{ ensureSelectedInStack(); updateSortCurrent(); draw(); }}
 }}
 function updateLabelControls() {{
   const label = labels[selected];
