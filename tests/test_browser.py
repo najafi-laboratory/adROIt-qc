@@ -93,3 +93,42 @@ def test_selected_roi_heading_follows_label_display(page_of):
         assert f"of {shown} " in position, (value, shown, position)
     assert page.evaluate("visibleRois.length") == len([r for r in range(N_ROIS) if r % 3 == 2])
     assert not errors
+
+
+def test_interval_firing_rate_toggle_filter_sort_and_recompute(page_of):
+    page, errors, _ = page_of
+    generated = page.evaluate("data.dffMetrics.map(m => m.interval_firing_rate)")
+    # the page's own computation agrees with the generator's, in the panel and after Recompute
+    page.wait_for_function("Array.isArray(gbuRoiStats)")
+    assert page.evaluate("gbuRoiStats.map(s => s.intervalRate)") == pytest.approx(generated)
+    # leave ROI 2 with a single event, so it has no interval
+    page.evaluate("(() => { const s = spikeTrace(2); s.fill(0); s[300] = 1; recomputeSpikeMetrics(); startGbuSummary(); })()")
+    page.wait_for_function("!spikeMetricRunning && Array.isArray(gbuRoiStats)")
+    rates = page.evaluate("data.dffMetrics.map(m => m.interval_firing_rate)")
+    assert rates[2] is None
+    assert [r for k, r in enumerate(rates) if k != 2] == pytest.approx([r for k, r in enumerate(generated) if k != 2])
+    # panel switch
+    page.evaluate("(() => { labels.fill(1); draw(); })()")
+    assert page.evaluate("gbuRateMode") == "count"
+    before = page.evaluate("document.getElementById('gbuRateCanvas').toDataURL()")
+    page.click("[data-rate-mode=interval]"); page.wait_for_timeout(200)
+    assert page.get_attribute("[data-rate-mode=interval]", "aria-pressed") == "true"
+    assert page.evaluate("document.getElementById('gbuRateCanvas').toDataURL()") != before
+    assert "1 labeled ROI has fewer than 2 events" in page.inner_text("#gbuSummaryNote")
+    # sort: the ROI without a value is last in both directions
+    for direction in ("asc", "desc"):
+        page.evaluate(f"(() => {{ applySortSettings({{metrics: ['interval_firing_rate'], direction: '{direction}'}}); applySort(); }})()")
+        order = page.evaluate("Array.from(visibleRois)")
+        assert order[-1] == 2
+        assert [rates[k] for k in order[:-1]] == sorted((r for r in rates if r is not None), reverse=direction == "desc")
+    # filter: a bound excludes ROIs outside it and the ROI without a value, which says why
+    cut = sorted(r for r in rates if r is not None)[2]
+    page.evaluate(f"writeFilter({{intervalRateMin: {cut}}})")
+    assert page.evaluate("Array.from(filterPass)") == [int(r is not None and r >= cut) for r in rates]
+    assert page.evaluate("readFilter().intervalRateMin") == pytest.approx(cut)
+    rows = list(csv.DictReader(io.StringIO(page.evaluate("metricSpreadsheetCsv()"))))
+    assert "not available" in rows[2]["reason"] and rows[2]["firing_rate_median_interval_hz"] == "nan"
+    k = 0
+    assert float(rows[k]["firing_rate_median_interval_hz"]) == pytest.approx(rates[k], abs=1e-3)
+    assert float(rows[k]["median_inter_event_interval_seconds"]) == pytest.approx(1 / rates[k], abs=1e-3)
+    assert not errors

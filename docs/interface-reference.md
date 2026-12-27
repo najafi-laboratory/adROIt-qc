@@ -46,10 +46,13 @@ labeled Bad count as Bad.
 
 - **ROIs by label:** the count and share of all ROIs with each label (Good, Bad, Unsure,
   Not labeled).
-- **Firing rate by label:** a kernel density estimate of the per-ROI
-  [firing rates](metrics.md#firing-rate) for each label, in events per second. The curves use a Gaussian kernel with Silverman's bandwidth, reflected at zero,
+- **Firing rate by label**, with an **Events / duration** / **1 / median interval** switch
+  between two [measures of firing rate](metrics.md#firing-rate): the number of events per
+  second of recording, or one over the median time between consecutive events. A kernel density estimate of the per-ROI
+  rates for each label, in events per second. The curves use a Gaussian kernel with Silverman's bandwidth, reflected at zero,
   and each has area 1 so labels compare by shape; the dashed line marks each label's
-  median.
+  median. ROIs with fewer than 2 events have no median interval and are left out of that
+  view; the line above the plots counts them.
 - **Average transient**, with a **By label** / **Selected ROI** switch:
     - *By label:* each ROI's spike-triggered average dF/F (windows from 0.5 s before to 2 s
       after each spike, each with the median of its own pre-spike part subtracted),
@@ -289,11 +292,17 @@ estimate of the ROI's average calcium transient, shown with its decay fit under
 only an ROI-by-frame inferred-spike array, from any method. The equations are in
 [Metric definitions](metrics.md#inferred-spike-metrics).
 
+**Firing rate: 1 / median inter-event interval** needs only the inferred spikes: it is one
+over the median time between consecutive frames above the threshold
+([definition](metrics.md#firing-rate)). ROIs with fewer than 2 such frames have no value,
+fail the filter when it is used, and sort last. In a filter set its fields are
+`intervalRateMin` and `intervalRateMax`, and its sort name is `interval_firing_rate`.
+
 **Recomputing at another threshold.** The generator computes these at its default
 threshold. The **Spike threshold** field at the top of this section and the dF/F panel's
 spike threshold are one setting: changing either changes the other and applies it to every
 ROI, in raw values or per-ROI SD units. **Recompute inferred spike metrics**, here or in the
-dF/F panel's threshold menu, recalculates all three metrics for every ROI at that setting
+dF/F panel's threshold menu, recalculates all of these metrics for every ROI at that setting
 with the same definitions, then updates the filters, distributions, sort order and
 spreadsheet. A note under the button says which threshold the current values were computed
 at, and warns when the threshold has changed since. The spreadsheet's

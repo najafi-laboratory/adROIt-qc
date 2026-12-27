@@ -38,6 +38,7 @@ see [Aspect ratio](#aspect-ratio) and
 | [Inferred spike SNR](#inferred-spike-metrics) | `inferred_spike_snr` | Peak of the ROI's regression-estimated transient minus its pre-event mean, ÷ SD of its pre-event values; for a given ROI more events make the estimate less noisy, but threshold crossings caused by noise lower it | Higher = events stand out from baseline |
 | [Inferred spike rise tau](#inferred-spike-metrics) | `inferred_spike_rise_tau_seconds` | Time between the 10% and 90% crossings of the regression-estimated transient | n/a |
 | [Inferred spike decay tau](#inferred-spike-metrics) | `inferred_spike_decay_tau_seconds` | Time constant of an exponential fitted to the regression-estimated transient from its peak | n/a |
+| [Firing rate: 1 / median inter-event interval](#firing-rate) | `firing_rate_median_interval_hz` | One over the median time between consecutive frames above the spike threshold; blank with fewer than 2 such frames | n/a |
 
 Metrics you supply yourself appear under **Uploaded ROI Metrics**, either from
 `custom_roi_metrics` at build time or uploaded into an open reviewer; see
@@ -194,8 +195,10 @@ the shape and time constants are unaffected. The spreadsheet's
 
 ### Firing rate {#firing-rate}
 
-Shown in the [summary by QC label](interface-reference.md#summary-of-good-bad-and-unsure-rois).
-Events are frames with $\hat s(t) > \theta$ at least $\mathrm{round}(0.25 f)$ frames after
+The [summary by QC label](interface-reference.md#summary-of-good-bad-and-unsure-rois)
+switches between two measures of firing rate, both in events per second.
+
+**Events / duration.** Events are frames with $\hat s(t) > \theta$ at least $\mathrm{round}(0.25 f)$ frames after
 the previous event, counted over the frames that have a full window around them:
 
 $$
@@ -203,6 +206,29 @@ $$
 $$
 
 Code: [`thresholdEvents and gbuRoiSummary`, summary.py lines 6335–6388](https://github.com/najafi-laboratory/adROIt-qc/blob/15138813a5f0bb58f22f1542ed4c1f0755bbda2f/adroit_qc/summary.py#L6335-L6388).
+
+**1 / median inter-event interval.** Every frame $t_1 < t_2 < \dots < t_n$ with
+$\hat s(t) > \theta$ is an event, and
+
+$$
+\mathrm{rate} = \frac{f}{\mathrm{median}_i\,(t_{i+1} - t_i)}\ \ \text{events/s}
+$$
+
+There is no minimum separation here, unlike events / duration: the short intervals within
+bursts are what this measure responds to, and a 0.25 s minimum would remove them and cap
+the rate at 4 events/s. Two ROIs with the same number of events can therefore differ: one
+whose events come in bursts has a short median interval, one whose events are scattered
+has a long one. Intervals are whole numbers of frames, so rates take discrete values
+($f$, $f/2$, $f/3$, ...; in between when the number of intervals is even).
+
+It needs at least 2 events. An ROI with fewer has no value: it fails the filter when the
+filter is used, sorts last in either direction, and is `nan` in the spreadsheet. With only
+a few events the median rests on very few intervals, so check
+`inferred_spike_frames_above_threshold` before trusting an extreme value. The spreadsheet
+also gives the interval itself, `median_inter_event_interval_seconds`. The Filter and Sort
+menus use the values at the threshold the other
+[inferred spike metrics](interface-reference.md#inferred-spike-metrics) were computed at.
+Code: `_interval_rate_metrics` and, in the page, `medianEventInterval`, both in `summary.py`.
 
 ### Classifier score {#classifier-score}
 
