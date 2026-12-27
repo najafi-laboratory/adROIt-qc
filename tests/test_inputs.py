@@ -167,3 +167,16 @@ def test_validator_rejects_broken_sessions(dense_session, breakage):
     r = run_script("scripts/validate_inputs.py", str(s))
     assert r.returncode == 1, f"{breakage} was not reported:\n{r.stdout}"
     assert "Traceback" not in r.stdout + r.stderr
+
+
+def test_reviewer_embeds_no_input_paths(dense_session, tmp_path):
+    """A shared reviewer names its uploaded files but not the folders they came from."""
+    metrics = tmp_path / "private_folder" / "metrics.csv"
+    metrics.parent.mkdir()
+    metrics.write_text("roi_index,score,quality_code\n" + "".join(f"{k},{k / 10},{k % 2}\n" for k in range(N_ROIS)))
+    settings = tmp_path / "private_folder" / "filters.json"
+    settings.write_text(json.dumps({"name": "mine", "filter": {}}))
+    html, p = build(dense_session, tmp_path / "out", custom_roi_metrics=[str(metrics)], filter_settings=str(settings))
+    assert {d["source"] for d in p["customRoiMetrics"]["definitions"]} == {"metrics.csv"}
+    assert p["filterSettingsSource"] == "filters.json"
+    assert "private_folder" not in html.read_text(encoding="utf-8")
